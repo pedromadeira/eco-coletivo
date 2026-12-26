@@ -1,0 +1,82 @@
+name: Coletor Eco Coletivo
+
+on:
+  schedule:
+    # Roda a cada 4 horas (00:01, 04:01, 08:01, 12:01, 16:01, 20:01 no horário de Brasília)
+    - cron: '1 3,7,11,15,19,23 * * *'
+  workflow_dispatch:
+
+jobs:
+  coletar-e-enviar:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Coletar sonhos de hoje no Reddit e enviar para a Cloudflare
+        env:
+          WORKER_URL: ${{ secrets.WORKER_URL }}
+          INGEST_TOKEN: ${{ secrets.INGEST_TOKEN }}
+        run: |
+          node -e '
+          (async () => {
+            const agoraBRT = new Date(Date.now() - 3 * 60 * 60 * 1000);
+            const dataBRT = agoraBRT.toISOString().slice(0, 10);
+            const subreddits = ["Dreams", "Precognition", "Nightmares"];
+            const relatos = [];
+            const idsVistos = new Set();
+
+            for (const sub of subreddits) {
+              const resp = await fetch(`https://www.reddit.com/r/${sub}/new.json?limit=25`, {
+                headers: { "User-Agent": "EcoColetivoBot/1.0" }
+              });
+              if (!resp.ok) {
+                console.log(`r/${sub}: HTTP ${resp.status}`);
+                continue;
+              }
+              const json = await resp.json();
+              const posts = json?.data?.children || [];
+              let hojeCount = 0;
+
+              for (const item of posts) {
+                const post = item?.data;
+                if (!post || !post.id || idsVistos.has(post.id)) continue;
+                const postDateBRT = new Date(post.created_utc * 1000 - 3 * 60 * 60 * 1000)
+                  .toISOString()
+                  .slice(0, 10);
+                if (postDateBRT !== dataBRT) continue;
+
+                const titulo = (post.title || "").trim();
+                const corpo = (post.selftext || "").trim();
+                if (!titulo || (corpo.length < 30 && titulo.length < 30)) continue;
+
+                idsVistos.add(post.id);
+                hojeCount++;
+                relatos.push({
+                  autor: `u/${post.author || "anon"}`,
+                  sub: `r/${sub}`,
+                  titulo,
+                  texto: `${titulo}. ${corpo.slice(0, 450)}`.trim(),
+                  url: `https://www.reddit.com${post.permalink}`
+                });
+              }
+              console.log(`r/${sub}: ${hojeCount} relatos de hoje (${dataBRT})`);
+            }
+
+            console.log(`Total de relatos de hoje enviados: ${relatos.length}`);
+            const base = (process.env.WORKER_URL || "").replace(/\/+$/, "");
+            if (!base) throw new Error("Secret WORKER_URL nao configurado no GitHub.");
+
+            const headers = { "Content-Type": "application/json" };
+            if (process.env.INGEST_TOKEN) {
+              headers["Authorization"] = `Bearer ${process.env.INGEST_TOKEN}`;
+            }
+
+            const envio = await fetch(`${base}/api/ingerir`, {
+              method: "POST",
+              headers,
+              body: JSON.stringify({ relatos })
+            });
+
+            const texto = await envio.text();
+            console.log(`Resposta do Worker (${envio.status}): ${texto}`);
+            if (!envio.ok) process.exit(1);
+          })();
+          '
