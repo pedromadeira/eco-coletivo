@@ -153,7 +153,7 @@ TAREFA:
 RELATOS:
 ${listaFormatada}`;
 
-  const aiResp = await env.AI.run("@cf/meta/llama-3.1-8b-instruct", {
+  const aiResp = await env.AI.run("@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
     messages: [{ role: "user", content: prompt }],
     max_tokens: 450,
   });
