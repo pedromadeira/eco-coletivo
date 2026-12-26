@@ -2,10 +2,20 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
-    // Rota manual para testar uma varredura imediata
-    if (url.pathname === "/api/executar-agora") {
+    // Rota para receber os relatos coletados pelo GitHub Actions
+    if (url.pathname === "/api/ingerir" && request.method === "POST") {
       try {
-        const resultado = await processarSonhos(env);
+        // Valida token se estiver configurado nas variáveis da Cloudflare
+        if (env.INGEST_TOKEN) {
+          const auth = request.headers.get("Authorization") || "";
+          if (auth !== `Bearer ${env.INGEST_TOKEN}`) {
+            return Response.json({ ok: false, erro: "Não autorizado." }, { status: 401 });
+          }
+        }
+
+        const body = await request.json();
+        const relatos = Array.isArray(body?.relatos) ? body.relatos : [];
+        const resultado = await processarRelatosRecebidos(env, relatos);
         return Response.json({ ok: true, resultado });
       } catch (e) {
         return Response.json({ ok: false, erro: e.message }, { status: 500 });
@@ -24,30 +34,9 @@ export default {
       headers: { "content-type": "text/html;charset=UTF-8" },
     });
   },
-
-  // Executa automaticamente às 00:01, 04:01, 08:01, 12:01, 16:01 e 20:01 (BRT)
-  async scheduled(event, env, ctx) {
-    ctx.waitUntil(processarSonhos(env));
-  },
 };
 
-function limparTexto(str) {
-  if (!str) return "";
-  return String(str)
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&amp;/g, "&")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&#x27;/g, "'")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/submitted by\s+\/u\/\S+.*$/i, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-async function processarSonhos(env) {
-  // Calcula data e hora atuais no horário de Brasília (UTC-3)
+async function processarRelatosRecebidos(env, relatosBrutos) {
   const agoraBRT = new Date(Date.now() - 3 * 60 * 60 * 1000);
   const dataBRT = agoraBRT.toISOString().slice(0, 10);
   const horaBRT = agoraBRT.getUTCHours();
@@ -55,119 +44,22 @@ async function processarSonhos(env) {
     agoraBRT.getUTCMinutes()
   ).padStart(2, "0")}`;
 
-  const subreddits = ["Dreams", "Precognition", "Nightmares"];
-  const relatos = [];
-  const idsVistos = new Set();
-  const diagnostico = {};
-
-  for (const sub of subreddits) {
-    const info = { fonte: "nenhuma", status_http: 0, total_lidos: 0, relatos_hoje: 0 };
-
-    // 1. Tenta via Pullpush API (arquivo público do Reddit em JSON, sem bloqueio 429 da Cloudflare)
-    try {
-      const urlPullpush = `https://api.pullpush.io/reddit/search/submission/?subreddit=${sub}&sort=desc&sort_type=created_utc&size=25`;
-      const resp = await fetch(urlPullpush, {
-        headers: {
-          "User-Agent": "EcoColetivo/1.0",
-          Accept: "application/json",
-        },
-      });
-      info.status_http = resp.status;
-
-      if (resp.ok) {
-        const json = await resp.json();
-        const posts = Array.isArray(json?.data) ? json.data : [];
-        info.fonte = "pullpush";
-        info.total_lidos = posts.length;
-
-        for (const post of posts) {
-          const idRaw = post.id || post.permalink || post.title;
-          if (!idRaw || idsVistos.has(idRaw)) continue;
-
-          if (!post.created_utc) continue;
-          const postDateBRT = new Date(post.created_utc * 1000 - 3 * 60 * 60 * 1000)
-            .toISOString()
-            .slice(0, 10);
-
-          if (postDateBRT !== dataBRT) continue;
-
-          const titulo = limparTexto(post.title);
-          const corpo = limparTexto(post.selftext);
-          if (!titulo || (corpo.length < 30 && titulo.length < 30)) continue;
-
-          idsVistos.add(idRaw);
-          info.relatos_hoje += 1;
-          relatos.push({
-            id: relatos.length + 1,
-            autor: `u/${post.author || "anon"}`,
-            sub: `r/${sub}`,
-            titulo,
-            texto: `${titulo}. ${corpo.slice(0, 450)}`.trim(),
-            url: post.permalink
-              ? `https://www.reddit.com${post.permalink}`
-              : post.url || `https://www.reddit.com/r/${sub}`,
-          });
-        }
-      }
-    } catch (e) {
-      info.erro_pullpush = e.message;
-    }
-
-    // 2. Fallback via rss2json caso a Pullpush não traga posts de hoje
-    if (info.relatos_hoje === 0) {
-      try {
-        const rssUrl = encodeURIComponent(`https://www.reddit.com/r/${sub}/new/.rss`);
-        const resp2 = await fetch(`https://api.rss2json.com/v1/api.json?rss_url=${rssUrl}`);
-        info.status_rss2json = resp2.status;
-
-        if (resp2.ok) {
-          const json2 = await resp2.json();
-          const items = Array.isArray(json2?.items) ? json2.items : [];
-          if (items.length > 0) info.fonte = "rss2json";
-          info.total_lidos_rss2json = items.length;
-
-          for (const item of items) {
-            const idRaw = item.guid || item.link || item.title;
-            if (!idRaw || idsVistos.has(idRaw)) continue;
-
-            const ts = Date.parse(item.pubDate || "");
-            if (Number.isNaN(ts)) continue;
-            const postDateBRT = new Date(ts - 3 * 60 * 60 * 1000)
-              .toISOString()
-              .slice(0, 10);
-
-            if (postDateBRT !== dataBRT) continue;
-
-            const titulo = limparTexto(item.title);
-            const corpo = limparTexto(item.description || item.content);
-            if (!titulo || (corpo.length < 30 && titulo.length < 30)) continue;
-
-            idsVistos.add(idRaw);
-            info.relatos_hoje += 1;
-            relatos.push({
-              id: relatos.length + 1,
-              autor: item.author ? `u/${String(item.author).replace(/^\/?u\//, "")}` : "u/anon",
-              sub: `r/${sub}`,
-              titulo,
-              texto: `${titulo}. ${corpo.slice(0, 450)}`.trim(),
-              url: item.link || `https://www.reddit.com/r/${sub}`,
-            });
-          }
-        }
-      } catch (e) {
-        info.erro_rss2json = e.message;
-      }
-    }
-
-    diagnostico[sub] = info;
-  }
+  const relatos = relatosBrutos
+    .filter((r) => r && r.titulo && r.url)
+    .map((r, idx) => ({
+      id: idx + 1,
+      autor: r.autor || "u/anon",
+      sub: r.sub || "r/Dreams",
+      titulo: String(r.titulo).trim(),
+      texto: String(r.texto || r.titulo).slice(0, 450).trim(),
+      url: String(r.url).trim(),
+    }));
 
   if (relatos.length === 0) {
     return {
       data: dataBRT,
       atualizado_em: horaFormatada,
-      status: "Nenhum relato novo encontrado hoje via Pullpush/rss2json.",
-      diagnostico,
+      status: "Nenhum relato de hoje recebido neste envio.",
     };
   }
 
@@ -254,8 +146,7 @@ ${listaFormatada}`;
       data: dataBRT,
       atualizado_em: horaFormatada,
       status: "Nenhum padrão claro identificado entre os relatos analisados neste ciclo.",
-      total_coletados_hoje: relatos.length,
-      diagnostico,
+      total_recebidos: relatos.length,
     };
   }
 
@@ -303,9 +194,8 @@ ${listaFormatada}`;
     atualizado_em: horaFormatada,
     mesmo_tema: Boolean(dados.mesmo_tema),
     total_fontes: quantidadeFinal,
-    total_coletados_hoje: relatos.length,
+    total_recebidos: relatos.length,
     titulo_padrao: dados.titulo_padrao,
-    diagnostico,
   };
 }
 
@@ -396,7 +286,7 @@ function renderHTML(ecoAtual, historico) {
         : `<section class="card">
             <div class="label">Inicializando</div>
             <h1>Aguardando primeira leitura</h1>
-            <p class="resumo">O arquivo ainda não possui registros. As leituras automáticas ocorrem a cada 4 horas, virando o dia às 00:01.</p>
+            <p class="resumo">O arquivo ainda não possui registros. As leituras automáticas ocorrem a cada 4 horas.</p>
           </section>`
     }
 
