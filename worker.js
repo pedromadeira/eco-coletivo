@@ -141,6 +141,7 @@ async function processarSonhos(env) {
     "Sonhos Coletivos",
     "Cenas de avião e perseguição",
     "Sonhos Reais",
+    "Sonhos Vividos",
   ]);
 
   let contextoDia = "";
