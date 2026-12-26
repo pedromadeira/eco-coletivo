@@ -22,7 +22,12 @@ jobs:
             const relatos = [];
             const idsVistos = new Set();
 
-            // 1. Bluesky (API pública, sem auth, sem bloqueio)
+            const headersNav = {
+              "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+              "Accept": "application/json"
+            };
+
+            // 1. Bluesky (API pública)
             const queriesBsky = [
               "\"had a dream\" last night",
               "\"sonhei que\"",
@@ -33,9 +38,7 @@ jobs:
             for (const q of queriesBsky) {
               try {
                 const url = `https://public.api.bsky.app/xrpc/app.bsky.feed.searchPosts?q=${encodeURIComponent(q)}&limit=20&sort=latest`;
-                const resp = await fetch(url, {
-                  headers: { "User-Agent": "EcoColetivo/1.0 (+https://pedroguilherme.com)" }
-                });
+                const resp = await fetch(url, { headers: headersNav });
                 if (!resp.ok) {
                   console.log(`Bluesky (${q}): HTTP ${resp.status}`);
                   continue;
@@ -80,9 +83,7 @@ jobs:
             for (const sub of subs) {
               try {
                 const url = `https://api.pullpush.io/reddit/search/submission/?subreddit=${sub}&after=${afterEpoch}&size=15&sort=desc`;
-                const resp = await fetch(url, {
-                  headers: { "User-Agent": "EcoColetivo/1.0 (+https://pedroguilherme.com)" }
-                });
+                const resp = await fetch(url, { headers: headersNav });
                 if (!resp.ok) {
                   console.log(`PullPush r/${sub}: HTTP ${resp.status}`);
                   continue;
@@ -106,7 +107,7 @@ jobs:
                   });
                 }
               } catch (e) {
-                console.log(`Erro PullPush r/${sub}: ${e.message}`);
+                console.log(`Erro PullPush r/${sub}): ${e.message}`);
               }
             }
             console.log(`Reddit (PullPush): ${redditCount} relatos de hoje (${dataBRT})`);
