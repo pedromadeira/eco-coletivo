@@ -40,155 +40,113 @@ async function processarSonhos(env) {
     agoraBRT.getUTCMinutes()
   ).padStart(2, "0")}`;
 
-  // Buscas estritamente em primeira pessoa para relatos publicados HOJE
-  const blocosBusca = [
-    [
-      '"eu sonhei que" OR "sonhei ontem que" -significado -dicionario -noticia -politica -como',
-      '"I had a dream last night" OR "I dreamt that" -meaning -interpretation -lyrics -news',
-    ],
-    [
-      '"tive um sonho estranho" OR "sonhei com um" relato -significado -horoscopo -entrevista',
-      '"had the weirdest dream" OR "I dreamed about" -meaning -definition -song -movie',
-    ],
-    [
-      '"eu sonhei" "acordei" relato -significado -sonho coletivo -projeto -politica',
-      '"I woke up from a dream" OR "vivid dream last night" -meaning -analysis -article',
-    ],
-  ];
-
-  const indiceBloco = Math.floor(horaBRT / 4) % blocosBusca.length;
-  const consultas = blocosBusca[indiceBloco];
-
-  const dominiosBloqueados = [
-    "outraspalavras.net",
-    "revistacontinente.com.br",
-    "educacao.umcomo.com.br",
-    "umcomo.com.br",
-    "sonhoesignificado.com",
-    "rivotravel.com",
-    "dicionariodesonhos.com",
-    "sonhos.com.br",
-    "significadodossonhos.com.br",
-    "significado.com",
-    "personare.com.br",
-    "astrocentro.com.br",
-    "wemystic.com.br",
-    "g1.globo.com",
-    "uol.com.br",
-    "folha.uol.com.br",
-    "estadao.com.br",
-    "cnnbrasil.com.br",
-    "bbc.com",
-    "wikipedia.org",
-    "youtube.com",
-    "spotify.com",
-    "letras.mus.br",
-    "vagalume.com.br",
-  ];
-
-  // Palavras que denunciam artigos de significado de sonhos no título ou URL
-  const palavrasProibidas = [
-    "significado",
-    "o que significa",
-    "significa sonhar",
-    "dicionário de sonhos",
-    "dicionario de sonhos",
-    "interpretação de sonhos",
-    "meaning of dreaming",
-    "dream interpretation",
-    "what does it mean to dream",
-    "horóscopo",
-    "horoscopo",
-  ];
-
+  // Comunidades reais de sonhos no Reddit (JSON público, sem precisar de chave)
+  const subreddits = ["Dreams", "Precognition", "Nightmares"];
   const relatos = [];
-  const urlsVistas = new Set();
+  const idsVistos = new Set();
 
-  for (const query of consultas) {
+  for (const sub of subreddits) {
     try {
-      const resp = await fetch("https://api.tavily.com/search", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          api_key: env.TAVILY_API_KEY,
-          query,
-          search_depth: "basic",
-          max_results: 15,
-          days: 1,
-          exclude_domains: dominiosBloqueados,
-        }),
+      const resp = await fetch(`https://www.reddit.com/r/${sub}/new.json?limit=25`, {
+        headers: {
+          "User-Agent": "EcoColetivo/1.0 (by /u/eco_coletivo_bot)",
+          Accept: "application/json",
+        },
       });
 
       if (!resp.ok) continue;
       const json = await resp.json();
-      const resultados = json?.results || [];
+      const posts = json?.data?.children || [];
 
-      for (const item of resultados) {
-        if (!item.url || !item.content || urlsVistas.has(item.url)) continue;
+      for (const item of posts) {
+        const post = item?.data;
+        if (!post || !post.id || idsVistos.has(post.id)) continue;
 
-        const tituloLower = (item.title || "").toLowerCase();
-        const urlLower = item.url.toLowerCase();
+        // Filtra apenas posts publicados HOJE no horário de Brasília (UTC-3)
+        const postDateBRT = new Date(post.created_utc * 1000 - 3 * 60 * 60 * 1000)
+          .toISOString()
+          .slice(0, 10);
 
-        // Bloqueia na marra qualquer URL ou título de artigo de significado de sonhos
-        if (
-          palavrasProibidas.some(
-            (p) => tituloLower.includes(p) || urlLower.includes(p.replace(/\s+/g, "-"))
-          )
-        ) {
-          continue;
-        }
+        if (postDateBRT !== dataBRT) continue;
 
-        // Se a API informar data de publicação, exige que seja de hoje (dataBRT)
-        if (item.published_date) {
-          const dataItem = String(item.published_date).slice(0, 10);
-          if (/^\d{4}-\d{2}-\d{2}$/.test(dataItem) && dataItem !== dataBRT) {
-            continue;
-          }
-        }
+        const titulo = (post.title || "").trim();
+        const corpo = (post.selftext || "").trim();
 
-        urlsVistas.add(item.url);
+        // Ignora posts vazios, perguntas curtas ou links sem relato
+        if (!titulo || (corpo.length < 40 && titulo.length < 40)) continue;
 
-        let dominio = "web";
-        try {
-          dominio = new URL(item.url).hostname.replace("www.", "");
-        } catch (_) {}
-
+        idsVistos.add(post.id);
         relatos.push({
           id: relatos.length + 1,
-          autor: dominio,
-          sub: "Relato",
-          titulo: item.title || "Relato coletado",
-          texto: `${item.title || ""}. ${item.content.slice(0, 450)}`.trim(),
-          url: item.url,
-          data_pub: item.published_date ? String(item.published_date).slice(0, 10) : dataBRT,
+          autor: `u/${post.author || "anon"}`,
+          sub: `r/${sub}`,
+          titulo,
+          texto: `${titulo}. ${corpo.slice(0, 450)}`.trim(),
+          url: `https://www.reddit.com${post.permalink}`,
         });
       }
     } catch (_) {}
+  }
+
+  // Fallback opcional via Tavily caso o Reddit bloqueie algum IP no ciclo
+  if (relatos.length === 0 && env.TAVILY_API_KEY) {
+    for (const sub of ["Dreams", "Precognition"]) {
+      try {
+        const resp = await fetch("https://api.tavily.com/search", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            api_key: env.TAVILY_API_KEY,
+            query: `site:reddit.com/r/${sub} "dream" OR "dreamt" OR "had a dream"`,
+            search_depth: "basic",
+            max_results: 15,
+            days: 1,
+          }),
+        });
+
+        if (!resp.ok) continue;
+        const json = await resp.json();
+        for (const item of json?.results || []) {
+          if (!item.url || !item.content || idsVistos.has(item.url)) continue;
+          idsVistos.add(item.url);
+          relatos.push({
+            id: relatos.length + 1,
+            autor: `r/${sub}`,
+            sub: `r/${sub}`,
+            titulo: item.title || "Relato no Reddit",
+            texto: `${item.title || ""}. ${item.content.slice(0, 450)}`.trim(),
+            url: item.url,
+          });
+        }
+      } catch (_) {}
+    }
   }
 
   if (relatos.length === 0) {
     return {
       data: dataBRT,
       atualizado_em: horaFormatada,
-      status: "Nenhum relato publicado hoje passou no filtro neste ciclo.",
+      status: "Nenhum relato novo encontrado hoje no Reddit neste ciclo.",
     };
   }
 
-  // Verifica se já existe um "Eco do Dia" registrado para a data de hoje
+  // Verifica se já existe um "Eco do Dia" válido registrado hoje
   const registroHoje = await env.DB.prepare(
     "SELECT * FROM ecos_diarios WHERE chave = ?"
   )
     .bind(dataBRT)
     .first();
 
+  const titulosAntigos = new Set([
+    "Sonhos Coletivos",
+    "Cenas de avião e perseguição",
+    "Sonhos Reais",
+  ]);
+
   let contextoDia = "";
   let fontesAnteriores = [];
 
-  if (
-    registroHoje &&
-    registroHoje.titulo_padrao !== "Sonhos Coletivos" &&
-    registroHoje.titulo_padrao !== "Cenas de avião e perseguição"
-  ) {
+  if (registroHoje && !titulosAntigos.has(registroHoje.titulo_padrao)) {
     try {
       fontesAnteriores = JSON.parse(registroHoje.fontes_json || "[]");
     } catch (_) {}
@@ -198,36 +156,34 @@ CONTEXTO DO DIA ATUAL (já registrado mais cedo hoje):
 - Resumo atual: "${registroHoje.resumo}"
 - Quantidade atual de relatos: ${registroHoje.quantidade}
 
-Se os novos relatos reais em 1ª pessoa reforçarem ou ampliarem o mesmo tema, indique "mesmo_tema": true para somarmos as novas fontes.
-Se surgir um padrão diferente e mais claro entre os novos relatos reais, defina "mesmo_tema": false.`;
+Se os novos relatos reforçarem ou ampliarem o mesmo tema, indique "mesmo_tema": true para somarmos as novas fontes.
+Se surgir um padrão diferente e mais claro entre os novos relatos, defina "mesmo_tema": false.`;
   }
 
-  const listaFormatada = relatos
-    .map((r) => `[ID ${r.id}] (${r.autor}): ${r.texto}`)
+  // Limita a quantidade enviada para a IA para manter a resposta rápida e precisa
+  const relatosParaIA = relatos.slice(0, 30);
+  const listaFormatada = relatosParaIA
+    .map((r) => `[ID ${r.id}] (${r.sub}): ${r.texto}`)
     .join("\n\n");
 
-  const prompt = `Você é um filtro implacável de relatos reais de sonhos publicados hoje (${dataBRT}).
-Abaixo estão trechos coletados na internet.
+  const prompt = `Você é um analista de padrões em relatos reais de sonhos publicados hoje (${dataBRT}) em comunidades do Reddit (r/Dreams, r/Precognition, r/Nightmares).
+Os relatos estão em inglês, mas sua resposta deve ser 100% em português do Brasil.
 ${contextoDia}
 
-REGRAS OBRIGATÓRIAS DE DESCARTE:
-1. DESCARTE qualquer artigo de "o que significa sonhar com...", dicionário de sonhos, guia, blog explicativo ou texto que explique significados simbólicos.
-2. DESCARTE textos que usem "sonho" no sentido figurado (sonho de consumo, projeto social, sonho coletivo, política, entrevista, ONG, livro, filme, música).
-3. ACEITE APENAS textos em que uma pessoa real narra, em primeira pessoa ("eu sonhei", "sonhei que", "tive um sonho", "I had a dream", "I dreamt"), uma cena específica que viu dormindo.
-
 TAREFA:
-- Selecione APENAS os IDs que forem relatos reais de sonhos em primeira pessoa.
-- Se NENHUM relato for válido, devolva "ids": [] e "titulo_padrao": "".
-- Caso haja relatos válidos, identifique o que há de concreto neles (cenário, ação, objeto ou sensação).
-- Responda ESTRITAMENTE em JSON válido, sem texto fora do JSON:
+1. Ignore posts que sejam apenas perguntas sobre significado de sonhos, memes, piadas ou desabafos sem sonho real.
+2. Priorize relatos concretos onde a pessoa descreve o que viu dormindo.
+3. Encontre o ÚNICO tema, cenário, elemento ou sensação que MAIS se repete entre relatos DIFERENTES publicados hoje.
+4. NÃO use títulos genéricos como "Sonhos Coletivos", "Sonhos Reais" ou "Sonhos Vívidos". Seja concreto e específico (ex: "Fuga de enchentes e casas antigas", "Reencontro com familiares falecidos", "Perda de controle em estradas").
+5. Responda ESTRITAMENTE em JSON válido, sem texto fora do JSON:
 {
   "mesmo_tema": false,
-  "titulo_padrao": "Título concreto e específico em português (máx 6 palavras)",
-  "resumo": "Resumo direto e objetivo em português (2 a 3 frases) do que essas pessoas realmente descreveram nos sonhos selecionados.",
-  "ids": [1, 4]
+  "titulo_padrao": "Título concreto em português (máx 6 palavras)",
+  "resumo": "Explicação objetiva e envolvente em português (2 a 3 frases) do que essas pessoas relataram hoje em comum, citando detalhes reais das cenas.",
+  "ids": [1, 4, 9]
 }
 
-TEXTOS COLETADOS:
+RELATOS DE HOJE:
 ${listaFormatada}`;
 
   const aiResp = await env.AI.run("@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
@@ -243,7 +199,7 @@ ${listaFormatada}`;
 
   const dados = JSON.parse(matchJson[0]);
   const idsValidos = Array.isArray(dados.ids) ? dados.ids : [];
-  const novasFontes = relatos
+  const novasFontes = relatosParaIA
     .filter((r) => idsValidos.includes(r.id))
     .map((r) => ({
       autor: r.autor,
@@ -256,7 +212,7 @@ ${listaFormatada}`;
     return {
       data: dataBRT,
       atualizado_em: horaFormatada,
-      status: "Nenhum relato real em primeira pessoa de hoje passou no filtro da IA.",
+      status: "Nenhum padrão claro identificado entre os relatos analisados neste ciclo.",
     };
   }
 
@@ -264,8 +220,7 @@ ${listaFormatada}`;
   if (
     registroHoje &&
     dados.mesmo_tema === true &&
-    registroHoje.titulo_padrao !== "Sonhos Coletivos" &&
-    registroHoje.titulo_padrao !== "Cenas de avião e perseguição"
+    !titulosAntigos.has(registroHoje.titulo_padrao)
   ) {
     const mapa = new Map();
     for (const f of [...fontesAnteriores, ...novasFontes]) {
@@ -292,8 +247,8 @@ ${listaFormatada}`;
       dataBRT,
       dataBRT,
       turnoLabel,
-      dados.titulo_padrao || "Relatos do dia",
-      dados.resumo || "Relatos em primeira pessoa filtrados neste ciclo.",
+      dados.titulo_padrao || "Padrão em observação",
+      dados.resumo || "Padrão detectado entre os relatos coletados hoje.",
       quantidadeFinal,
       JSON.stringify(fontesFinais),
       horaFormatada
@@ -305,6 +260,7 @@ ${listaFormatada}`;
     atualizado_em: horaFormatada,
     mesmo_tema: Boolean(dados.mesmo_tema),
     total_fontes: quantidadeFinal,
+    total_coletados_hoje: relatos.length,
     titulo_padrao: dados.titulo_padrao,
   };
 }
@@ -324,7 +280,7 @@ function renderHTML(ecoAtual, historico) {
         .map(
           (f) => `
           <a class="fonte" href="${f.url}" target="_blank" rel="noopener noreferrer">
-            <div class="fonte-topo">${f.autor}</div>
+            <div class="fonte-topo">${f.sub ? `${f.sub} · ` : ""}${f.autor}</div>
             <div class="fonte-titulo">${f.titulo}</div>
           </a>`
         )
