@@ -31,9 +31,9 @@ export default {
   },
 };
 
-function limparHtml(str) {
+function limparTexto(str) {
   if (!str) return "";
-  return str
+  return String(str)
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&amp;/g, "&")
@@ -41,13 +41,9 @@ function limparHtml(str) {
     .replace(/&#39;/g, "'")
     .replace(/&#x27;/g, "'")
     .replace(/<[^>]+>/g, " ")
+    .replace(/submitted by\s+\/u\/\S+.*$/i, "")
     .replace(/\s+/g, " ")
     .trim();
-}
-
-function extrairTag(bloco, tag) {
-  const m = bloco.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)<\\/${tag}>`, "i"));
-  return m ? m[1].trim() : "";
 }
 
 async function processarSonhos(env) {
@@ -65,63 +61,104 @@ async function processarSonhos(env) {
   const diagnostico = {};
 
   for (const sub of subreddits) {
-    const info = { status_http: 0, entries_total: 0, relatos_hoje: 0 };
+    const info = { fonte: "nenhuma", status_http: 0, total_lidos: 0, relatos_hoje: 0 };
+
+    // 1. Tenta via Pullpush API (arquivo público do Reddit em JSON, sem bloqueio 429 da Cloudflare)
     try {
-      const resp = await fetch(`https://www.reddit.com/r/${sub}/new/.rss`, {
+      const urlPullpush = `https://api.pullpush.io/reddit/search/submission/?subreddit=${sub}&sort=desc&sort_type=created_utc&size=25`;
+      const resp = await fetch(urlPullpush, {
         headers: {
-          "User-Agent": "Mozilla/5.0 (compatible; EcoColetivo/1.0; +https://eco-coletivo.workers.dev)",
-          Accept: "application/atom+xml, application/rss+xml, application/xml, text/xml",
+          "User-Agent": "EcoColetivo/1.0",
+          Accept: "application/json",
         },
       });
-
       info.status_http = resp.status;
-      if (!resp.ok) {
-        diagnostico[sub] = info;
-        continue;
-      }
 
-      const xml = await resp.text();
-      const entries = xml.match(/<entry>[\s\S]*?<\/entry>/gi) || [];
-      info.entries_total = entries.length;
+      if (resp.ok) {
+        const json = await resp.json();
+        const posts = Array.isArray(json?.data) ? json.data : [];
+        info.fonte = "pullpush";
+        info.total_lidos = posts.length;
 
-      for (const entry of entries) {
-        const idRaw = extrairTag(entry, "id") || extrairTag(entry, "title");
-        if (!idRaw || idsVistos.has(idRaw)) continue;
+        for (const post of posts) {
+          const idRaw = post.id || post.permalink || post.title;
+          if (!idRaw || idsVistos.has(idRaw)) continue;
 
-        const dataRaw = extrairTag(entry, "published") || extrairTag(entry, "updated");
-        if (!dataRaw) continue;
+          if (!post.created_utc) continue;
+          const postDateBRT = new Date(post.created_utc * 1000 - 3 * 60 * 60 * 1000)
+            .toISOString()
+            .slice(0, 10);
 
-        const ts = Date.parse(dataRaw);
-        if (Number.isNaN(ts)) continue;
+          if (postDateBRT !== dataBRT) continue;
 
-        const postDateBRT = new Date(ts - 3 * 60 * 60 * 1000).toISOString().slice(0, 10);
-        if (postDateBRT !== dataBRT) continue;
+          const titulo = limparTexto(post.title);
+          const corpo = limparTexto(post.selftext);
+          if (!titulo || (corpo.length < 30 && titulo.length < 30)) continue;
 
-        const linkMatch = entry.match(/<link[^>]*href="([^"]+)"/i);
-        const url = linkMatch ? linkMatch[1] : "";
-        const titulo = limparHtml(extrairTag(entry, "title"));
-        const autorRaw = limparHtml(extrairTag(entry, "name")) || "anon";
-        const autor = autorRaw.startsWith("/u/") ? `u/${autorRaw.slice(3)}` : `u/${autorRaw}`;
-        const conteudo = limparHtml(extrairTag(entry, "content"))
-          .replace(/submitted by\s+\/u\/\S+.*$/i, "")
-          .trim();
-
-        if (!titulo || (conteudo.length < 30 && titulo.length < 30)) continue;
-
-        idsVistos.add(idRaw);
-        info.relatos_hoje += 1;
-        relatos.push({
-          id: relatos.length + 1,
-          autor,
-          sub: `r/${sub}`,
-          titulo,
-          texto: `${titulo}. ${conteudo.slice(0, 450)}`.trim(),
-          url,
-        });
+          idsVistos.add(idRaw);
+          info.relatos_hoje += 1;
+          relatos.push({
+            id: relatos.length + 1,
+            autor: `u/${post.author || "anon"}`,
+            sub: `r/${sub}`,
+            titulo,
+            texto: `${titulo}. ${corpo.slice(0, 450)}`.trim(),
+            url: post.permalink
+              ? `https://www.reddit.com${post.permalink}`
+              : post.url || `https://www.reddit.com/r/${sub}`,
+          });
+        }
       }
     } catch (e) {
-      info.erro = e.message;
+      info.erro_pullpush = e.message;
     }
+
+    // 2. Fallback via rss2json caso a Pullpush não traga posts de hoje
+    if (info.relatos_hoje === 0) {
+      try {
+        const rssUrl = encodeURIComponent(`https://www.reddit.com/r/${sub}/new/.rss`);
+        const resp2 = await fetch(`https://api.rss2json.com/v1/api.json?rss_url=${rssUrl}`);
+        info.status_rss2json = resp2.status;
+
+        if (resp2.ok) {
+          const json2 = await resp2.json();
+          const items = Array.isArray(json2?.items) ? json2.items : [];
+          if (items.length > 0) info.fonte = "rss2json";
+          info.total_lidos_rss2json = items.length;
+
+          for (const item of items) {
+            const idRaw = item.guid || item.link || item.title;
+            if (!idRaw || idsVistos.has(idRaw)) continue;
+
+            const ts = Date.parse(item.pubDate || "");
+            if (Number.isNaN(ts)) continue;
+            const postDateBRT = new Date(ts - 3 * 60 * 60 * 1000)
+              .toISOString()
+              .slice(0, 10);
+
+            if (postDateBRT !== dataBRT) continue;
+
+            const titulo = limparTexto(item.title);
+            const corpo = limparTexto(item.description || item.content);
+            if (!titulo || (corpo.length < 30 && titulo.length < 30)) continue;
+
+            idsVistos.add(idRaw);
+            info.relatos_hoje += 1;
+            relatos.push({
+              id: relatos.length + 1,
+              autor: item.author ? `u/${String(item.author).replace(/^\/?u\//, "")}` : "u/anon",
+              sub: `r/${sub}`,
+              titulo,
+              texto: `${titulo}. ${corpo.slice(0, 450)}`.trim(),
+              url: item.link || `https://www.reddit.com/r/${sub}`,
+            });
+          }
+        }
+      } catch (e) {
+        info.erro_rss2json = e.message;
+      }
+    }
+
     diagnostico[sub] = info;
   }
 
@@ -129,7 +166,7 @@ async function processarSonhos(env) {
     return {
       data: dataBRT,
       atualizado_em: horaFormatada,
-      status: "Nenhum relato novo encontrado hoje via RSS.",
+      status: "Nenhum relato novo encontrado hoje via Pullpush/rss2json.",
       diagnostico,
     };
   }
