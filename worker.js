@@ -40,10 +40,10 @@ async function processarSonhos(env) {
     agoraBRT.getUTCMinutes()
   ).padStart(2, "0")}`;
 
-  // Buscas estritamente em primeira pessoa para evitar artigos, notícias e textos figurados
+  // Buscas estritamente em primeira pessoa para relatos publicados HOJE
   const blocosBusca = [
     [
-      '"eu sonhei que" OR "sonhei ontem que" -significado -dicionario -noticia -politica',
+      '"eu sonhei que" OR "sonhei ontem que" -significado -dicionario -noticia -politica -como',
       '"I had a dream last night" OR "I dreamt that" -meaning -interpretation -lyrics -news',
     ],
     [
@@ -62,6 +62,17 @@ async function processarSonhos(env) {
   const dominiosBloqueados = [
     "outraspalavras.net",
     "revistacontinente.com.br",
+    "educacao.umcomo.com.br",
+    "umcomo.com.br",
+    "sonhoesignificado.com",
+    "rivotravel.com",
+    "dicionariodesonhos.com",
+    "sonhos.com.br",
+    "significadodossonhos.com.br",
+    "significado.com",
+    "personare.com.br",
+    "astrocentro.com.br",
+    "wemystic.com.br",
     "g1.globo.com",
     "uol.com.br",
     "folha.uol.com.br",
@@ -73,10 +84,20 @@ async function processarSonhos(env) {
     "spotify.com",
     "letras.mus.br",
     "vagalume.com.br",
-    "dicionariodesonhos.com",
-    "sonhos.com.br",
-    "personare.com.br",
-    "astrocentro.com.br",
+  ];
+
+  // Palavras que denunciam artigos de significado de sonhos no título ou URL
+  const palavrasProibidas = [
+    "significado",
+    "o que significa",
+    "significa sonhar",
+    "dicionário de sonhos",
+    "dicionario de sonhos",
+    "interpretação de sonhos",
+    "meaning of dreaming",
+    "dream interpretation",
+    "what does it mean to dream",
+    "horóscopo",
     "horoscopo",
   ];
 
@@ -93,7 +114,7 @@ async function processarSonhos(env) {
           query,
           search_depth: "basic",
           max_results: 15,
-          days: 3,
+          days: 1,
           exclude_domains: dominiosBloqueados,
         }),
       });
@@ -104,6 +125,27 @@ async function processarSonhos(env) {
 
       for (const item of resultados) {
         if (!item.url || !item.content || urlsVistas.has(item.url)) continue;
+
+        const tituloLower = (item.title || "").toLowerCase();
+        const urlLower = item.url.toLowerCase();
+
+        // Bloqueia na marra qualquer URL ou título de artigo de significado de sonhos
+        if (
+          palavrasProibidas.some(
+            (p) => tituloLower.includes(p) || urlLower.includes(p.replace(/\s+/g, "-"))
+          )
+        ) {
+          continue;
+        }
+
+        // Se a API informar data de publicação, exige que seja de hoje (dataBRT)
+        if (item.published_date) {
+          const dataItem = String(item.published_date).slice(0, 10);
+          if (/^\d{4}-\d{2}-\d{2}$/.test(dataItem) && dataItem !== dataBRT) {
+            continue;
+          }
+        }
+
         urlsVistas.add(item.url);
 
         let dominio = "web";
@@ -118,13 +160,18 @@ async function processarSonhos(env) {
           titulo: item.title || "Relato coletado",
           texto: `${item.title || ""}. ${item.content.slice(0, 450)}`.trim(),
           url: item.url,
+          data_pub: item.published_date ? String(item.published_date).slice(0, 10) : dataBRT,
         });
       }
     } catch (_) {}
   }
 
   if (relatos.length === 0) {
-    return "Nenhum relato em primeira pessoa coletado nesta tentativa.";
+    return {
+      data: dataBRT,
+      atualizado_em: horaFormatada,
+      status: "Nenhum relato publicado hoje passou no filtro neste ciclo.",
+    };
   }
 
   // Verifica se já existe um "Eco do Dia" registrado para a data de hoje
@@ -137,7 +184,11 @@ async function processarSonhos(env) {
   let contextoDia = "";
   let fontesAnteriores = [];
 
-  if (registroHoje && registroHoje.titulo_padrao !== "Sonhos Coletivos") {
+  if (
+    registroHoje &&
+    registroHoje.titulo_padrao !== "Sonhos Coletivos" &&
+    registroHoje.titulo_padrao !== "Cenas de avião e perseguição"
+  ) {
     try {
       fontesAnteriores = JSON.parse(registroHoje.fontes_json || "[]");
     } catch (_) {}
@@ -155,19 +206,19 @@ Se surgir um padrão diferente e mais claro entre os novos relatos reais, defina
     .map((r) => `[ID ${r.id}] (${r.autor}): ${r.texto}`)
     .join("\n\n");
 
-  const prompt = `Você é um filtro rigoroso de relatos reais de sonhos.
-Abaixo estão trechos coletados na internet. Muitos podem conter lixo, notícias, política, letras de música ou textos institucionais.
+  const prompt = `Você é um filtro implacável de relatos reais de sonhos publicados hoje (${dataBRT}).
+Abaixo estão trechos coletados na internet.
 ${contextoDia}
 
-REGRAS OBRIGATÓRIAS DE DESCARTE (seja implacável):
-1. DESCARTE qualquer texto que NÃO seja uma pessoa real narrando, em primeira pessoa ("eu sonhei", "tive um sonho", "I had a dream", "I dreamt"), uma cena que viu dormindo.
+REGRAS OBRIGATÓRIAS DE DESCARTE:
+1. DESCARTE qualquer artigo de "o que significa sonhar com...", dicionário de sonhos, guia, blog explicativo ou texto que explique significados simbólicos.
 2. DESCARTE textos que usem "sonho" no sentido figurado (sonho de consumo, projeto social, sonho coletivo, política, entrevista, ONG, livro, filme, música).
-3. DESCARTE artigos de significado de sonhos, horóscopos e notícias.
+3. ACEITE APENAS textos em que uma pessoa real narra, em primeira pessoa ("eu sonhei", "sonhei que", "tive um sonho", "I had a dream", "I dreamt"), uma cena específica que viu dormindo.
 
 TAREFA:
 - Selecione APENAS os IDs que forem relatos reais de sonhos em primeira pessoa.
-- Se houver pelo menos 2 relatos reais, identifique o que há de concreto e parecido entre eles (cenário, ação, objeto ou sensação). NÃO use títulos genéricos como "Sonhos Coletivos" ou "Significados Profundos".
-- Se NÃO houver padrão claro entre os relatos reais, apenas resuma honestamente os temas concretos que apareceram nos relatos selecionados e use um título descritivo (ex: "Cenas de viagem e reencontros").
+- Se NENHUM relato for válido, devolva "ids": [] e "titulo_padrao": "".
+- Caso haja relatos válidos, identifique o que há de concreto neles (cenário, ação, objeto ou sensação).
 - Responda ESTRITAMENTE em JSON válido, sem texto fora do JSON:
 {
   "mesmo_tema": false,
@@ -194,18 +245,28 @@ ${listaFormatada}`;
   const idsValidos = Array.isArray(dados.ids) ? dados.ids : [];
   const novasFontes = relatos
     .filter((r) => idsValidos.includes(r.id))
-    .map((r) => ({ autor: r.autor, sub: r.sub, titulo: r.titulo, url: r.url }));
+    .map((r) => ({
+      autor: r.autor,
+      sub: r.sub,
+      titulo: r.titulo,
+      url: r.url,
+    }));
 
   if (novasFontes.length === 0) {
     return {
       data: dataBRT,
       atualizado_em: horaFormatada,
-      status: "Nenhum relato real em primeira pessoa passou no filtro neste ciclo.",
+      status: "Nenhum relato real em primeira pessoa de hoje passou no filtro da IA.",
     };
   }
 
   let fontesFinais = novasFontes;
-  if (registroHoje && dados.mesmo_tema === true && registroHoje.titulo_padrao !== "Sonhos Coletivos") {
+  if (
+    registroHoje &&
+    dados.mesmo_tema === true &&
+    registroHoje.titulo_padrao !== "Sonhos Coletivos" &&
+    registroHoje.titulo_padrao !== "Cenas de avião e perseguição"
+  ) {
     const mapa = new Map();
     for (const f of [...fontesAnteriores, ...novasFontes]) {
       if (f.url) mapa.set(f.url, f);
