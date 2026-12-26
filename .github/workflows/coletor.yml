@@ -2,6 +2,7 @@ name: Coletor Eco Coletivo
 
 on:
   schedule:
+    # Roda a cada 4 horas (00:01, 04:01, 08:01, 12:01, 16:01, 20:01 no horário de Brasília)
     - cron: '1 3,7,11,15,19,23 * * *'
   workflow_dispatch:
 
@@ -9,7 +10,7 @@ jobs:
   coletar-e-enviar:
     runs-on: ubuntu-latest
     steps:
-      - name: Coletar sonhos de hoje no Reddit e enviar para a Cloudflare
+      - name: Coletar sonhos de hoje (Bluesky + PullPush) e enviar para a Cloudflare
         env:
           WORKER_URL: ${{ secrets.WORKER_URL }}
           INGEST_TOKEN: ${{ secrets.INGEST_TOKEN }}
@@ -18,74 +19,99 @@ jobs:
           (async () => {
             const agoraBRT = new Date(Date.now() - 3 * 60 * 60 * 1000);
             const dataBRT = agoraBRT.toISOString().slice(0, 10);
-            const subreddits = ["Dreams", "Precognition", "Nightmares"];
             const relatos = [];
             const idsVistos = new Set();
 
-            const dormir = (ms) => new Promise((r) => setTimeout(r, ms));
-            const limparHtml = (str) =>
-              (str || "")
-                .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&")
-                .replace(/&quot;/g, "\"").replace(/&#39;/g, "\x27")
-                .replace(/<[^>]+>/g, " ")
-                .replace(/\s+/g, " ")
-                .trim();
+            // 1. Bluesky (API pública, sem auth, sem bloqueio)
+            const queriesBsky = [
+              "\"had a dream\" last night",
+              "\"sonhei que\"",
+              "\"weird dream\" last night"
+            ];
+            let bskyCount = 0;
 
-            for (const sub of subreddits) {
-              const resp = await fetch(`https://www.reddit.com/r/${sub}/.rss?sort=new`, {
-                headers: {
-                  "User-Agent": "linux:eco-coletivo:v1.0 (by /u/eco_coletivo_bot)",
-                  "Accept": "application/atom+xml,application/xml,text/xml;q=0.9,*/*;q=0.8"
-                }
-              });
-              if (!resp.ok) {
-                console.log(`r/${sub}: HTTP ${resp.status}`);
-                await dormir(4000);
-                continue;
-              }
-              const xml = await resp.text();
-              const entries = xml.match(/<entry>[\s\S]*?<\/entry>/g) || [];
-              let hojeCount = 0;
-
-              for (const entry of entries) {
-                const updatedMatch = entry.match(/<updated>(.*?)<\/updated>/);
-                if (!updatedMatch) continue;
-                const postDateBRT = new Date(new Date(updatedMatch[1]).getTime() - 3 * 60 * 60 * 1000)
-                  .toISOString()
-                  .slice(0, 10);
-                if (postDateBRT !== dataBRT) continue;
-
-                const idMatch = entry.match(/<id>(.*?)<\/id>/);
-                const id = idMatch ? idMatch[1] : "";
-                if (!id || idsVistos.has(id)) continue;
-
-                const titleMatch = entry.match(/<title>([\s\S]*?)<\/title>/);
-                const linkMatch = entry.match(/<link href="(.*?)"/);
-                const authorMatch = entry.match(/<name>(.*?)<\/name>/);
-                const contentMatch = entry.match(/<content[^>]*>([\s\S]*?)<\/content>/);
-
-                const titulo = limparHtml(titleMatch ? titleMatch[1] : "");
-                const corpo = limparHtml(contentMatch ? contentMatch[1] : "");
-                const url = linkMatch ? linkMatch[1] : "";
-                const autor = authorMatch ? authorMatch[1] : "u/anon";
-
-                if (!titulo || !url || (corpo.length < 30 && titulo.length < 30)) continue;
-
-                idsVistos.add(id);
-                hojeCount++;
-                relatos.push({
-                  autor,
-                  sub: `r/${sub}`,
-                  titulo,
-                  texto: `${titulo}. ${corpo.slice(0, 450)}`.trim(),
-                  url
+            for (const q of queriesBsky) {
+              try {
+                const url = `https://public.api.bsky.app/xrpc/app.bsky.feed.searchPosts?q=${encodeURIComponent(q)}&limit=20&sort=latest`;
+                const resp = await fetch(url, {
+                  headers: { "User-Agent": "EcoColetivo/1.0 (+https://pedroguilherme.com)" }
                 });
-              }
-              console.log(`r/${sub}: ${hojeCount} relatos de hoje (${dataBRT})`);
-              await dormir(4000);
-            }
+                if (!resp.ok) {
+                  console.log(`Bluesky (${q}): HTTP ${resp.status}`);
+                  continue;
+                }
+                const json = await resp.json();
+                for (const post of (json.posts || [])) {
+                  const createdAt = post.record?.createdAt;
+                  if (!createdAt) continue;
+                  const postDateBRT = new Date(new Date(createdAt).getTime() - 3 * 60 * 60 * 1000)
+                    .toISOString()
+                    .slice(0, 10);
+                  if (postDateBRT !== dataBRT) continue;
 
+                  const texto = (post.record?.text || "").trim();
+                  if (texto.length < 40 || idsVistos.has(post.uri)) continue;
+
+                  const handle = post.author?.handle || "anon";
+                  const rkey = (post.uri || "").split("/").pop();
+                  const link = rkey ? `https://bsky.app/profile/${handle}/post/${rkey}` : "https://bsky.app";
+
+                  idsVistos.add(post.uri);
+                  bskyCount++;
+                  relatos.push({
+                    autor: `@${handle}`,
+                    sub: "Bluesky",
+                    titulo: texto.slice(0, 90),
+                    texto: texto.slice(0, 450),
+                    url: link
+                  });
+                }
+              } catch (e) {
+                console.log(`Erro Bluesky (${q}): ${e.message}`);
+              }
+            }
+            console.log(`Bluesky: ${bskyCount} relatos de hoje (${dataBRT})`);
+
+            // 2. Reddit via PullPush (sem OAuth)
+            const subs = ["Dreams", "Precognition", "Nightmares"];
+            const afterEpoch = Math.floor(new Date(`${dataBRT}T00:00:00-03:00`).getTime() / 1000);
+            let redditCount = 0;
+
+            for (const sub of subs) {
+              try {
+                const url = `https://api.pullpush.io/reddit/search/submission/?subreddit=${sub}&after=${afterEpoch}&size=15&sort=desc`;
+                const resp = await fetch(url, {
+                  headers: { "User-Agent": "EcoColetivo/1.0 (+https://pedroguilherme.com)" }
+                });
+                if (!resp.ok) {
+                  console.log(`PullPush r/${sub}: HTTP ${resp.status}`);
+                  continue;
+                }
+                const json = await resp.json();
+                for (const p of (json.data || [])) {
+                  const id = p.id || p.permalink;
+                  const titulo = (p.title || "").trim();
+                  const corpo = (p.selftext || "").trim();
+                  if (!id || idsVistos.has(id) || corpo === "[removed]" || corpo === "[deleted]") continue;
+                  if (titulo.length < 15 && corpo.length < 40) continue;
+
+                  idsVistos.add(id);
+                  redditCount++;
+                  relatos.push({
+                    autor: p.author ? `u/${p.author}` : "u/anon",
+                    sub: `r/${sub}`,
+                    titulo,
+                    texto: `${titulo}. ${corpo.slice(0, 400)}`.trim(),
+                    url: p.permalink ? `https://www.reddit.com${p.permalink}` : `https://www.reddit.com/r/${sub}`
+                  });
+                }
+              } catch (e) {
+                console.log(`Erro PullPush r/${sub}: ${e.message}`);
+              }
+            }
+            console.log(`Reddit (PullPush): ${redditCount} relatos de hoje (${dataBRT})`);
             console.log(`Total de relatos de hoje enviados: ${relatos.length}`);
+
             const base = (process.env.WORKER_URL || "").replace(/\/+$/, "");
             if (!base) throw new Error("Secret WORKER_URL nao configurado no GitHub.");
 
@@ -100,8 +126,8 @@ jobs:
               body: JSON.stringify({ relatos })
             });
 
-            const texto = await envio.text();
-            console.log(`Resposta do Worker (${envio.status}): ${texto}`);
+            const textoResp = await envio.text();
+            console.log(`Resposta do Worker (${envio.status}): ${textoResp}`);
             if (!envio.ok) process.exit(1);
           })();
           '
