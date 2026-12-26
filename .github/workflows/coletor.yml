@@ -23,38 +23,61 @@ jobs:
             const relatos = [];
             const idsVistos = new Set();
 
+            const limparHtml = (str) =>
+              (str || "")
+                .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&")
+                .replace(/&quot;/g, "\"").replace(/&#39;/g, "\x27")
+                .replace(/<[^>]+>/g, " ")
+                .replace(/\s+/g, " ")
+                .trim();
+
             for (const sub of subreddits) {
-              const resp = await fetch(`https://www.reddit.com/r/${sub}/new.json?limit=25`, {
-                headers: { "User-Agent": "EcoColetivoBot/1.0" }
+              const resp = await fetch(`https://www.reddit.com/r/${sub}/new.rss?limit=25`, {
+                headers: {
+                  "User-Agent": "Mozilla/5.0 (compatible; EcoColetivo/1.0; +https://pedroguilherme.com)",
+                  "Accept": "application/atom+xml,application/xml,text/xml;q=0.9,*/*;q=0.8"
+                }
               });
               if (!resp.ok) {
                 console.log(`r/${sub}: HTTP ${resp.status}`);
                 continue;
               }
-              const json = await resp.json();
-              const posts = json?.data?.children || [];
+              const xml = await resp.text();
+              const entries = xml.match(/<entry>[\s\S]*?<\/entry>/g) || [];
               let hojeCount = 0;
 
-              for (const item of posts) {
-                const post = item?.data;
-                if (!post || !post.id || idsVistos.has(post.id)) continue;
-                const postDateBRT = new Date(post.created_utc * 1000 - 3 * 60 * 60 * 1000)
+              for (const entry of entries) {
+                const updatedMatch = entry.match(/<updated>(.*?)<\/updated>/);
+                if (!updatedMatch) continue;
+                const postDateBRT = new Date(new Date(updatedMatch[1]).getTime() - 3 * 60 * 60 * 1000)
                   .toISOString()
                   .slice(0, 10);
                 if (postDateBRT !== dataBRT) continue;
 
-                const titulo = (post.title || "").trim();
-                const corpo = (post.selftext || "").trim();
-                if (!titulo || (corpo.length < 30 && titulo.length < 30)) continue;
+                const idMatch = entry.match(/<id>(.*?)<\/id>/);
+                const id = idMatch ? idMatch[1] : "";
+                if (!id || idsVistos.has(id)) continue;
 
-                idsVistos.add(post.id);
+                const titleMatch = entry.match(/<title>([\s\S]*?)<\/title>/);
+                const linkMatch = entry.match(/<link href="(.*?)"/);
+                const authorMatch = entry.match(/<name>(.*?)<\/name>/);
+                const contentMatch = entry.match(/<content[^>]*>([\s\S]*?)<\/content>/);
+
+                const titulo = limparHtml(titleMatch ? titleMatch[1] : "");
+                const corpo = limparHtml(contentMatch ? contentMatch[1] : "");
+                const url = linkMatch ? linkMatch[1] : "";
+                const autor = authorMatch ? authorMatch[1] : "u/anon";
+
+                if (!titulo || !url || (corpo.length < 30 && titulo.length < 30)) continue;
+
+                idsVistos.add(id);
                 hojeCount++;
                 relatos.push({
-                  autor: `u/${post.author || "anon"}`,
+                  autor,
                   sub: `r/${sub}`,
                   titulo,
                   texto: `${titulo}. ${corpo.slice(0, 450)}`.trim(),
-                  url: `https://www.reddit.com${post.permalink}`
+                  url
                 });
               }
               console.log(`r/${sub}: ${hojeCount} relatos de hoje (${dataBRT})`);
