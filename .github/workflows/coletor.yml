@@ -10,7 +10,7 @@ jobs:
   coletar-e-enviar:
     runs-on: ubuntu-latest
     steps:
-      - name: Coletar sonhos de hoje via Tavily (Reddit) e enviar para a Cloudflare
+      - name: Coletar sonhos via Tavily (Reddit) e enviar para a Cloudflare
         env:
           WORKER_URL: ${{ secrets.WORKER_URL }}
           INGEST_TOKEN: ${{ secrets.INGEST_TOKEN }}
@@ -54,8 +54,8 @@ jobs:
             };
 
             for (const item of queries) {
-              let brutos = await buscarTavily(item.q, "day");
-              console.log(`${item.sub} (day): ${brutos.length} resultados brutos`);
+              let brutos = await buscarTavily(item.q, "week");
+              console.log(`${item.sub} (week): ${brutos.length} resultados brutos`);
 
               let count = 0;
               for (const r of brutos) {
@@ -83,7 +83,7 @@ jobs:
               console.log(`${item.sub}: ${count} relatos aproveitados`);
             }
 
-            console.log(`Total de relatos de hoje enviados: ${relatos.length}`);
+            console.log(`Total de relatos enviados: ${relatos.length}`);
 
             const base = (process.env.WORKER_URL || "").replace(/\/+$/, "");
             if (!base) throw new Error("Secret WORKER_URL nao configurado no GitHub.");
