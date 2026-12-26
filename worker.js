@@ -40,24 +40,45 @@ async function processarSonhos(env) {
     agoraBRT.getUTCMinutes()
   ).padStart(2, "0")}`;
 
-  // Alterna os termos de busca conforme o bloco de 4h para capturar relatos variados
+  // Buscas estritamente em primeira pessoa para evitar artigos, notícias e textos figurados
   const blocosBusca = [
     [
-      "sonho premonição relato hoje OR ontem forum OR blog",
-      "had a dream premonition report today OR yesterday forum OR blog",
+      '"eu sonhei que" OR "sonhei ontem que" -significado -dicionario -noticia -politica',
+      '"I had a dream last night" OR "I dreamt that" -meaning -interpretation -lyrics -news',
     ],
     [
-      "sonhei algo estranho hoje relato comunidade OR blog",
-      "vivid strange dream last night shared story forum OR blog",
+      '"tive um sonho estranho" OR "sonhei com um" relato -significado -horoscopo -entrevista',
+      '"had the weirdest dream" OR "I dreamed about" -meaning -definition -song -movie',
     ],
     [
-      "relato sonho coletivo incomum aconteceu hoje",
-      "unusual recurring dream people reporting today OR last night",
+      '"eu sonhei" "acordei" relato -significado -sonho coletivo -projeto -politica',
+      '"I woke up from a dream" OR "vivid dream last night" -meaning -analysis -article',
     ],
   ];
 
   const indiceBloco = Math.floor(horaBRT / 4) % blocosBusca.length;
   const consultas = blocosBusca[indiceBloco];
+
+  const dominiosBloqueados = [
+    "outraspalavras.net",
+    "revistacontinente.com.br",
+    "g1.globo.com",
+    "uol.com.br",
+    "folha.uol.com.br",
+    "estadao.com.br",
+    "cnnbrasil.com.br",
+    "bbc.com",
+    "wikipedia.org",
+    "youtube.com",
+    "spotify.com",
+    "letras.mus.br",
+    "vagalume.com.br",
+    "dicionariodesonhos.com",
+    "sonhos.com.br",
+    "personare.com.br",
+    "astrocentro.com.br",
+    "horoscopo",
+  ];
 
   const relatos = [];
   const urlsVistas = new Set();
@@ -72,8 +93,8 @@ async function processarSonhos(env) {
           query,
           search_depth: "basic",
           max_results: 15,
-          days: 2,
-          exclude_domains: ["reddit.com"],
+          days: 3,
+          exclude_domains: dominiosBloqueados,
         }),
       });
 
@@ -93,9 +114,9 @@ async function processarSonhos(env) {
         relatos.push({
           id: relatos.length + 1,
           autor: dominio,
-          sub: "Web",
+          sub: "Relato",
           titulo: item.title || "Relato coletado",
-          texto: `${item.title || ""}. ${item.content.slice(0, 400)}`.trim(),
+          texto: `${item.title || ""}. ${item.content.slice(0, 450)}`.trim(),
           url: item.url,
         });
       }
@@ -103,7 +124,7 @@ async function processarSonhos(env) {
   }
 
   if (relatos.length === 0) {
-    return "Nenhum relato coletado nesta tentativa.";
+    return "Nenhum relato em primeira pessoa coletado nesta tentativa.";
   }
 
   // Verifica se já existe um "Eco do Dia" registrado para a data de hoje
@@ -116,7 +137,7 @@ async function processarSonhos(env) {
   let contextoDia = "";
   let fontesAnteriores = [];
 
-  if (registroHoje) {
+  if (registroHoje && registroHoje.titulo_padrao !== "Sonhos Coletivos") {
     try {
       fontesAnteriores = JSON.parse(registroHoje.fontes_json || "[]");
     } catch (_) {}
@@ -126,31 +147,36 @@ CONTEXTO DO DIA ATUAL (já registrado mais cedo hoje):
 - Resumo atual: "${registroHoje.resumo}"
 - Quantidade atual de relatos: ${registroHoje.quantidade}
 
-Se os novos relatos reforçarem ou ampliarem o mesmo tema, mantenha a linha do título (ou refine-o) e indique "mesmo_tema": true para somarmos as novas fontes.
-Se surgir um padrão completamente novo e claramente mais forte entre vários relatos, defina "mesmo_tema": false e apresente o novo padrão.`;
+Se os novos relatos reais em 1ª pessoa reforçarem ou ampliarem o mesmo tema, indique "mesmo_tema": true para somarmos as novas fontes.
+Se surgir um padrão diferente e mais claro entre os novos relatos reais, defina "mesmo_tema": false.`;
   }
 
   const listaFormatada = relatos
     .map((r) => `[ID ${r.id}] (${r.autor}): ${r.texto}`)
     .join("\n\n");
 
-  const prompt = `Você é um analista de padrões em relatos de sonhos coletivos.
-Abaixo estão trechos recentes encontrados em uma busca geral na internet.
+  const prompt = `Você é um filtro rigoroso de relatos reais de sonhos.
+Abaixo estão trechos coletados na internet. Muitos podem conter lixo, notícias, política, letras de música ou textos institucionais.
 ${contextoDia}
 
+REGRAS OBRIGATÓRIAS DE DESCARTE (seja implacável):
+1. DESCARTE qualquer texto que NÃO seja uma pessoa real narrando, em primeira pessoa ("eu sonhei", "tive um sonho", "I had a dream", "I dreamt"), uma cena que viu dormindo.
+2. DESCARTE textos que usem "sonho" no sentido figurado (sonho de consumo, projeto social, sonho coletivo, política, entrevista, ONG, livro, filme, música).
+3. DESCARTE artigos de significado de sonhos, horóscopos e notícias.
+
 TAREFA:
-1. Ignore artigos genéricos de significado de sonhos, horóscopos, notícias de entretenimento ou sonhos comuns de ansiedade (dentes caindo, atraso, perseguição genérica, traição, ex-namorado, cair no vazio).
-2. Priorize relatos reais de pessoas descrevendo sonhos que tiveram.
-3. Encontre o ÚNICO tema, evento externo, cenário incomum ou imagem simbólica que MAIS se repete entre relatos DIFERENTES.
-4. Responda ESTRITAMENTE em JSON válido, sem texto fora do JSON, neste formato:
+- Selecione APENAS os IDs que forem relatos reais de sonhos em primeira pessoa.
+- Se houver pelo menos 2 relatos reais, identifique o que há de concreto e parecido entre eles (cenário, ação, objeto ou sensação). NÃO use títulos genéricos como "Sonhos Coletivos" ou "Significados Profundos".
+- Se NÃO houver padrão claro entre os relatos reais, apenas resuma honestamente os temas concretos que apareceram nos relatos selecionados e use um título descritivo (ex: "Cenas de viagem e reencontros").
+- Responda ESTRITAMENTE em JSON válido, sem texto fora do JSON:
 {
-  "mesmo_tema": true,
-  "titulo_padrao": "Frase curta e impactante em português (máx 7 palavras)",
-  "resumo": "Explicação objetiva em português (2 a 3 frases) do que essas pessoas relataram em comum, sem afirmar que vai acontecer.",
-  "ids": [1, 4, 9]
+  "mesmo_tema": false,
+  "titulo_padrao": "Título concreto e específico em português (máx 6 palavras)",
+  "resumo": "Resumo direto e objetivo em português (2 a 3 frases) do que essas pessoas realmente descreveram nos sonhos selecionados.",
+  "ids": [1, 4]
 }
 
-RELATOS:
+TEXTOS COLETADOS:
 ${listaFormatada}`;
 
   const aiResp = await env.AI.run("@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
@@ -170,8 +196,16 @@ ${listaFormatada}`;
     .filter((r) => idsValidos.includes(r.id))
     .map((r) => ({ autor: r.autor, sub: r.sub, titulo: r.titulo, url: r.url }));
 
+  if (novasFontes.length === 0) {
+    return {
+      data: dataBRT,
+      atualizado_em: horaFormatada,
+      status: "Nenhum relato real em primeira pessoa passou no filtro neste ciclo.",
+    };
+  }
+
   let fontesFinais = novasFontes;
-  if (registroHoje && dados.mesmo_tema === true) {
+  if (registroHoje && dados.mesmo_tema === true && registroHoje.titulo_padrao !== "Sonhos Coletivos") {
     const mapa = new Map();
     for (const f of [...fontesAnteriores, ...novasFontes]) {
       if (f.url) mapa.set(f.url, f);
@@ -179,7 +213,7 @@ ${listaFormatada}`;
     fontesFinais = Array.from(mapa.values());
   }
 
-  const quantidadeFinal = fontesFinais.length || idsValidos.length || 1;
+  const quantidadeFinal = fontesFinais.length;
   const turnoLabel = `Atualizado às ${horaFormatada}`;
 
   await env.DB.prepare(
@@ -197,8 +231,8 @@ ${listaFormatada}`;
       dataBRT,
       dataBRT,
       turnoLabel,
-      dados.titulo_padrao || "Padrão em observação",
-      dados.resumo || "Padrão detectado entre os relatos coletados neste ciclo.",
+      dados.titulo_padrao || "Relatos do dia",
+      dados.resumo || "Relatos em primeira pessoa filtrados neste ciclo.",
       quantidadeFinal,
       JSON.stringify(fontesFinais),
       horaFormatada
@@ -295,7 +329,7 @@ function renderHTML(ecoAtual, historico) {
           }</div>
             <h1>${ecoAtual.titulo_padrao}</h1>
             <p class="resumo">${ecoAtual.resumo}</p>
-            <div class="meta">${ecoAtual.quantidade} relatos independentes agrupados</div>
+            <div class="meta">${ecoAtual.quantidade} relatos reais agrupados</div>
             <div class="fontes">${fontesHTML}</div>
           </section>`
         : `<section class="card">
