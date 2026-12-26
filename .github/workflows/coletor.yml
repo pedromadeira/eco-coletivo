@@ -2,7 +2,6 @@ name: Coletor Eco Coletivo
 
 on:
   schedule:
-    # Roda a cada 4 horas (00:01, 04:01, 08:01, 12:01, 16:01, 20:01 no horário de Brasília)
     - cron: '1 3,7,11,15,19,23 * * *'
   workflow_dispatch:
 
@@ -23,6 +22,7 @@ jobs:
             const relatos = [];
             const idsVistos = new Set();
 
+            const dormir = (ms) => new Promise((r) => setTimeout(r, ms));
             const limparHtml = (str) =>
               (str || "")
                 .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&")
@@ -32,14 +32,15 @@ jobs:
                 .trim();
 
             for (const sub of subreddits) {
-              const resp = await fetch(`https://www.reddit.com/r/${sub}/new.rss?limit=25`, {
+              const resp = await fetch(`https://www.reddit.com/r/${sub}/.rss?sort=new`, {
                 headers: {
-                  "User-Agent": "Mozilla/5.0 (compatible; EcoColetivo/1.0; +https://pedroguilherme.com)",
+                  "User-Agent": "linux:eco-coletivo:v1.0 (by /u/eco_coletivo_bot)",
                   "Accept": "application/atom+xml,application/xml,text/xml;q=0.9,*/*;q=0.8"
                 }
               });
               if (!resp.ok) {
                 console.log(`r/${sub}: HTTP ${resp.status}`);
+                await dormir(4000);
                 continue;
               }
               const xml = await resp.text();
@@ -81,6 +82,7 @@ jobs:
                 });
               }
               console.log(`r/${sub}: ${hojeCount} relatos de hoje (${dataBRT})`);
+              await dormir(4000);
             }
 
             console.log(`Total de relatos de hoje enviados: ${relatos.length}`);
