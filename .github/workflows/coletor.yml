@@ -2,7 +2,7 @@ name: Coletor Eco Coletivo
 
 on:
   schedule:
-    # Roda a cada 6 horas (00:01, 06:01, 12:01, 18:01 no horário de Brasília) para ficar bem dentro do plano grátis do Tavily
+    # Roda a cada 6 horas (00:01, 06:01, 12:01, 18:01 no horário de Brasília)
     - cron: '1 3,9,15,21 * * *'
   workflow_dispatch:
 
@@ -22,46 +22,53 @@ jobs:
             if (!apiKey) throw new Error("Secret TAVILY_API_KEY nao configurado no GitHub.");
 
             const queries = [
-              { sub: "r/Dreams", q: "site:reddit.com/r/Dreams had a dream" },
-              { sub: "r/Precognition", q: "site:reddit.com/r/Precognition dream" },
-              { sub: "r/Nightmares", q: "site:reddit.com/r/Nightmares nightmare" }
+              { sub: "r/Dreams", q: "I had a dream last night" },
+              { sub: "r/Precognition", q: "precognition dream" },
+              { sub: "r/Nightmares", q: "nightmare last night" }
             ];
 
             const relatos = [];
             const urlsVistas = new Set();
 
-            for (const item of queries) {
+            const buscarTavily = async (query, timeRange) => {
               const resp = await fetch("https://api.tavily.com/search", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                   api_key: apiKey,
-                  query: item.q,
+                  query,
                   search_depth: "basic",
                   topic: "general",
-                  time_range: "day",
+                  time_range: timeRange,
                   include_domains: ["reddit.com"],
                   max_results: 10
                 })
               });
-
               if (!resp.ok) {
                 const errText = await resp.text();
-                console.log(`Tavily ${item.sub}: HTTP ${resp.status} - ${errText}`);
-                continue;
+                console.log(`Tavily erro (${timeRange}): HTTP ${resp.status} - ${errText}`);
+                return [];
               }
-
               const json = await resp.json();
-              let count = 0;
+              return json.results || [];
+            };
 
-              for (const r of (json.results || [])) {
+            for (const item of queries) {
+              let brutos = await buscarTavily(item.q, "day");
+              console.log(`${item.sub} (day): ${brutos.length} resultados brutos`);
+
+              let count = 0;
+              for (const r of brutos) {
                 const url = (r.url || "").trim();
-                const titulo = (r.title || "").replace(/\s*:\s*r\/\w+.*$/i, "").replace(/\s*-\s*Reddit.*$/i, "").trim();
+                const titulo = (r.title || "")
+                  .replace(/\s*:\s*r\/\w+.*$/i, "")
+                  .replace(/\s*-\s*Reddit.*$/i, "")
+                  .trim();
                 const texto = (r.content || "").trim();
 
                 if (!url || urlsVistas.has(url)) continue;
-                if (!url.includes("/comments/")) continue;
-                if (titulo.length < 10 && texto.length < 30) continue;
+                if (!url.includes("reddit.com/r/")) continue;
+                if (titulo.length < 8 && texto.length < 25) continue;
 
                 urlsVistas.add(url);
                 count++;
@@ -73,8 +80,7 @@ jobs:
                   url
                 });
               }
-
-              console.log(`${item.sub}: ${count} relatos de hoje encontrados via Tavily`);
+              console.log(`${item.sub}: ${count} relatos aproveitados`);
             }
 
             console.log(`Total de relatos de hoje enviados: ${relatos.length}`);
