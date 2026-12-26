@@ -31,6 +31,25 @@ export default {
   },
 };
 
+function limparHtml(str) {
+  if (!str) return "";
+  return str
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&#x27;/g, "'")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function extrairTag(bloco, tag) {
+  const m = bloco.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)<\\/${tag}>`, "i"));
+  return m ? m[1].trim() : "";
+}
+
 async function processarSonhos(env) {
   // Calcula data e hora atuais no horário de Brasília (UTC-3)
   const agoraBRT = new Date(Date.now() - 3 * 60 * 60 * 1000);
@@ -40,93 +59,78 @@ async function processarSonhos(env) {
     agoraBRT.getUTCMinutes()
   ).padStart(2, "0")}`;
 
-  // Comunidades reais de sonhos no Reddit (JSON público, sem precisar de chave)
   const subreddits = ["Dreams", "Precognition", "Nightmares"];
   const relatos = [];
   const idsVistos = new Set();
+  const diagnostico = {};
 
   for (const sub of subreddits) {
+    const info = { status_http: 0, entries_total: 0, relatos_hoje: 0 };
     try {
-      const resp = await fetch(`https://www.reddit.com/r/${sub}/new.json?limit=25`, {
+      const resp = await fetch(`https://www.reddit.com/r/${sub}/new/.rss`, {
         headers: {
-          "User-Agent": "EcoColetivo/1.0 (by /u/eco_coletivo_bot)",
-          Accept: "application/json",
+          "User-Agent": "Mozilla/5.0 (compatible; EcoColetivo/1.0; +https://eco-coletivo.workers.dev)",
+          Accept: "application/atom+xml, application/rss+xml, application/xml, text/xml",
         },
       });
 
-      if (!resp.ok) continue;
-      const json = await resp.json();
-      const posts = json?.data?.children || [];
+      info.status_http = resp.status;
+      if (!resp.ok) {
+        diagnostico[sub] = info;
+        continue;
+      }
 
-      for (const item of posts) {
-        const post = item?.data;
-        if (!post || !post.id || idsVistos.has(post.id)) continue;
+      const xml = await resp.text();
+      const entries = xml.match(/<entry>[\s\S]*?<\/entry>/gi) || [];
+      info.entries_total = entries.length;
 
-        // Filtra apenas posts publicados HOJE no horário de Brasília (UTC-3)
-        const postDateBRT = new Date(post.created_utc * 1000 - 3 * 60 * 60 * 1000)
-          .toISOString()
-          .slice(0, 10);
+      for (const entry of entries) {
+        const idRaw = extrairTag(entry, "id") || extrairTag(entry, "title");
+        if (!idRaw || idsVistos.has(idRaw)) continue;
 
+        const dataRaw = extrairTag(entry, "published") || extrairTag(entry, "updated");
+        if (!dataRaw) continue;
+
+        const ts = Date.parse(dataRaw);
+        if (Number.isNaN(ts)) continue;
+
+        const postDateBRT = new Date(ts - 3 * 60 * 60 * 1000).toISOString().slice(0, 10);
         if (postDateBRT !== dataBRT) continue;
 
-        const titulo = (post.title || "").trim();
-        const corpo = (post.selftext || "").trim();
+        const linkMatch = entry.match(/<link[^>]*href="([^"]+)"/i);
+        const url = linkMatch ? linkMatch[1] : "";
+        const titulo = limparHtml(extrairTag(entry, "title"));
+        const autorRaw = limparHtml(extrairTag(entry, "name")) || "anon";
+        const autor = autorRaw.startsWith("/u/") ? `u/${autorRaw.slice(3)}` : `u/${autorRaw}`;
+        const conteudo = limparHtml(extrairTag(entry, "content"))
+          .replace(/submitted by\s+\/u\/\S+.*$/i, "")
+          .trim();
 
-        // Ignora posts vazios, perguntas curtas ou links sem relato
-        if (!titulo || (corpo.length < 40 && titulo.length < 40)) continue;
+        if (!titulo || (conteudo.length < 30 && titulo.length < 30)) continue;
 
-        idsVistos.add(post.id);
+        idsVistos.add(idRaw);
+        info.relatos_hoje += 1;
         relatos.push({
           id: relatos.length + 1,
-          autor: `u/${post.author || "anon"}`,
+          autor,
           sub: `r/${sub}`,
           titulo,
-          texto: `${titulo}. ${corpo.slice(0, 450)}`.trim(),
-          url: `https://www.reddit.com${post.permalink}`,
+          texto: `${titulo}. ${conteudo.slice(0, 450)}`.trim(),
+          url,
         });
       }
-    } catch (_) {}
-  }
-
-  // Fallback opcional via Tavily caso o Reddit bloqueie algum IP no ciclo
-  if (relatos.length === 0 && env.TAVILY_API_KEY) {
-    for (const sub of ["Dreams", "Precognition"]) {
-      try {
-        const resp = await fetch("https://api.tavily.com/search", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            api_key: env.TAVILY_API_KEY,
-            query: `site:reddit.com/r/${sub} "dream" OR "dreamt" OR "had a dream"`,
-            search_depth: "basic",
-            max_results: 15,
-            days: 1,
-          }),
-        });
-
-        if (!resp.ok) continue;
-        const json = await resp.json();
-        for (const item of json?.results || []) {
-          if (!item.url || !item.content || idsVistos.has(item.url)) continue;
-          idsVistos.add(item.url);
-          relatos.push({
-            id: relatos.length + 1,
-            autor: `r/${sub}`,
-            sub: `r/${sub}`,
-            titulo: item.title || "Relato no Reddit",
-            texto: `${item.title || ""}. ${item.content.slice(0, 450)}`.trim(),
-            url: item.url,
-          });
-        }
-      } catch (_) {}
+    } catch (e) {
+      info.erro = e.message;
     }
+    diagnostico[sub] = info;
   }
 
   if (relatos.length === 0) {
     return {
       data: dataBRT,
       atualizado_em: horaFormatada,
-      status: "Nenhum relato novo encontrado hoje no Reddit neste ciclo.",
+      status: "Nenhum relato novo encontrado hoje via RSS.",
+      diagnostico,
     };
   }
 
@@ -161,7 +165,6 @@ Se os novos relatos reforçarem ou ampliarem o mesmo tema, indique "mesmo_tema":
 Se surgir um padrão diferente e mais claro entre os novos relatos, defina "mesmo_tema": false.`;
   }
 
-  // Limita a quantidade enviada para a IA para manter a resposta rápida e precisa
   const relatosParaIA = relatos.slice(0, 30);
   const listaFormatada = relatosParaIA
     .map((r) => `[ID ${r.id}] (${r.sub}): ${r.texto}`)
@@ -214,6 +217,8 @@ ${listaFormatada}`;
       data: dataBRT,
       atualizado_em: horaFormatada,
       status: "Nenhum padrão claro identificado entre os relatos analisados neste ciclo.",
+      total_coletados_hoje: relatos.length,
+      diagnostico,
     };
   }
 
@@ -263,6 +268,7 @@ ${listaFormatada}`;
     total_fontes: quantidadeFinal,
     total_coletados_hoje: relatos.length,
     titulo_padrao: dados.titulo_padrao,
+    diagnostico,
   };
 }
 
