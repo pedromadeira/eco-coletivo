@@ -44,7 +44,7 @@ jobs:
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
                 api_key: apiKey,
-                query: "relato \"sonhei que\" hoje OR \"I had a dream last night\" woke up",
+                query: "\"I had a dream\" OR \"my dream last night\" OR \"sonhei que\" OR \"tive um sonho\"",
                 search_depth: "basic",
                 topic: "general",
                 time_range: "day",
@@ -63,14 +63,18 @@ jobs:
             console.log(`Tavily (day): ${brutos.length} resultados brutos`);
 
             const palavrasLixo = [
-              "lyrics", "letra", "significado de sonhar", "sonhar com o que significa",
-              "dicionário dos sonhos", "dream meaning", "dream interpretation",
-              "correct it if", "grammar", "traducao", "tradução"
+              "lyrics",
+              "letra de música",
+              "significado de sonhar",
+              "dicionário dos sonhos",
+              "dream meaning",
+              "dream interpretation",
+              "correct it if"
             ];
 
             const sinaisRelato = [
-              "sonhei", "acordei", "meu sonho", "tive um sonho", "pesadelo",
-              "had a dream", "i dreamed", "i dreamt", "woke up", "my dream", "nightmare"
+              "sonhei", "sonho", "sonhar", "acordei", "pesadelo", "dormindo",
+              "dream", "dreamed", "dreamt", "dreaming", "nightmare", "woke up", "asleep"
             ];
 
             const relatos = [];
@@ -83,12 +87,12 @@ jobs:
               const combinado = `${titulo} ${texto}`.toLowerCase();
 
               if (!url || urlsVistas.has(url)) continue;
-              if (titulo.length < 10 && texto.length < 40) continue;
+              if (titulo.length < 6 && texto.length < 25) continue;
 
-              // Descarta letras, dicionários de sonhos, exercícios de inglês, etc.
+              // Descarta apenas o que for claramente letra, dicionário ou exercício
               if (palavrasLixo.some((p) => combinado.includes(p))) continue;
 
-              // Exige sinal real de relato em primeira pessoa
+              // Aceita qualquer variação de relato de sonho em PT ou EN
               if (!sinaisRelato.some((s) => combinado.includes(s))) continue;
 
               urlsVistas.add(url);
