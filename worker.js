@@ -48,7 +48,11 @@ function normalizarRespostaIA(rawResponse) {
     return rawResponse.trim();
   }
   if (rawResponse && typeof rawResponse === "object") {
-    return JSON.stringify(rawResponse).trim();
+    try {
+      return JSON.stringify(rawResponse).trim();
+    } catch (_) {
+      return "";
+    }
   }
   return "";
 }
@@ -206,9 +210,13 @@ export default {
             max_tokens: 512,
           });
 
-          // Correção principal: trata string OU objeto sem quebrar com .trim()
+          // Garante compatibilidade tanto se aiResp.response vier como objeto ou string
+          const rawObj =
+            aiResp?.response && typeof aiResp.response === "object"
+              ? aiResp.response
+              : null;
           const rawText = normalizarRespostaIA(aiResp?.response);
-          const parsed = extrairJSONSeguro(rawText);
+          const parsed = rawObj || extrairJSONSeguro(rawText);
 
           if (parsed && typeof parsed === "object") {
             analise = {
