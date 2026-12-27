@@ -191,16 +191,20 @@ export default {
           .join("\n\n");
 
         let analise = {
-          titulo: "Sonhos de Hoje",
+          titulo: "Números Sonhados Hoje",
           resumo: "",
           temas: [],
+          numeros: [],
         };
 
         if (env.AI && typeof env.AI.run === "function") {
           const promptSistema =
-            "Você é o curador do projeto Eco Coletivo. Analise os relatos de sonhos abaixo e responda SOMENTE em JSON válido com as chaves: " +
-            '{"titulo": "título curto e poético em português", "resumo": "síntese de 2 a 4 frases em português dos padrões emocionais e simbólicos encontrados", "temas": ["tema1", "tema2", "tema3"]}. ' +
-            "Ignore qualquer conteúdo que não seja relato pessoal de sonho.";
+            "Você é o curador do projeto Eco Coletivo focado em SONHOS COM NÚMEROS. " +
+            "Analise os relatos abaixo e extraia SOMENTE números que as pessoas realmente disseram ter sonhado. " +
+            "Ignore datas de publicação, horários do post ou textos fora de contexto (como notícias, loterias genéricas ou significados). " +
+            "Responda SOMENTE em JSON válido com as chaves: " +
+            '{"titulo": "título curto em português", "resumo": "síntese de 2 a 3 frases sobre os números mais citados e o contexto dos sonhos", "temas": ["7", "23", "11"], "numeros": [{"numero": "7", "ocorrencias": 3}]}. ' +
+            "Ordene o array 'numeros' da maior para a menor ocorrência e coloque os principais números também em 'temas'.";
 
           const aiResp = await env.AI.run("@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
             messages: [
@@ -219,26 +223,40 @@ export default {
           const parsed = rawObj || extrairJSONSeguro(rawText);
 
           if (parsed && typeof parsed === "object") {
+            const numerosNormalizados = Array.isArray(parsed.numeros)
+              ? parsed.numeros
+                  .map((n) => ({
+                    numero: String(n?.numero ?? n).trim(),
+                    ocorrencias: Math.max(1, Number(n?.ocorrencias) || 1),
+                  }))
+                  .filter((n) => n.numero.length > 0)
+                  .sort((a, b) => b.ocorrencias - a.ocorrencias)
+                  .slice(0, 12)
+              : [];
+
             analise = {
-              titulo: String(parsed.titulo || "Sonhos de Hoje").trim(),
+              titulo: String(parsed.titulo || "Números Sonhados Hoje").trim(),
               resumo: String(parsed.resumo || rawText).trim(),
               temas: Array.isArray(parsed.temas)
-                ? parsed.temas.map((t) => String(t).trim()).filter(Boolean).slice(0, 6)
-                : [],
+                ? parsed.temas.map((t) => String(t).trim()).filter(Boolean).slice(0, 8)
+                : numerosNormalizados.map((n) => n.numero).slice(0, 8),
+              numeros: numerosNormalizados,
             };
           } else {
             analise = {
-              titulo: "Sonhos de Hoje",
-              resumo: rawText || "Padrão sintetizado a partir dos relatos recentes.",
+              titulo: "Números Sonhados Hoje",
+              resumo: rawText || "Padrão de números sintetizado a partir dos relatos recentes.",
               temas: [],
+              numeros: [],
             };
           }
         } else {
           // Fallback caso o binding env.AI não esteja vinculado
           analise = {
-            titulo: "Sonhos de Hoje",
+            titulo: "Números Sonhados Hoje",
             resumo: relatos[0]?.texto?.slice(0, 280) || "Relatos recebidos com sucesso.",
             temas: [],
+            numeros: [],
           };
         }
 
@@ -249,6 +267,7 @@ export default {
           titulo: analise.titulo,
           resumo: analise.resumo,
           temas: analise.temas,
+          numeros: analise.numeros,
           total_fontes: relatos.length,
           fontes: relatos.slice(0, 10).map((r) => ({
             autor: String(r.autor || "web"),
